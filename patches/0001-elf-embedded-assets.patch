@@ -1,0 +1,42 @@
+--- a/native/embedded-assets.hpp
++++ b/native/embedded-assets.hpp
+@@ -6,10 +6,15 @@
+ #include <cstdint>
+ #include "asset-codec.hpp"
+ #if defined(FSR4_EMBEDDED_ASSETS)
++#if defined(_WIN32)
+ #ifndef NOMINMAX
+ #define NOMINMAX
+ #endif
+ #include <windows.h>
++#else
++// Linux and other ELF systems: the payloads are linked in with .incbin (embedded-assets.S), not as PE resources.
++#include "embedded-asset-blobs.hpp"
++#endif
+ #include "embedded-asset-index.hpp"
+ #endif
+ 
+@@ -28,6 +33,7 @@
+     const auto key = path.lexically_relative(root).generic_string();
+     for (const auto& entry : embedded_index) {
+         if (key != entry.path) continue;
++#if defined(_WIN32)
+         HMODULE module{};
+         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                 GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+@@ -40,6 +46,15 @@
+         const auto bytes = static_cast<const std::uint8_t*>(LockResource(loaded));
+         if (!bytes) throw std::runtime_error("cannot load embedded asset: " + key);
+         return decode(bytes,entry.stored_size,entry.size,entry.compressed);
++#else
++        for (const auto& blob : embedded_blobs) {
++            if (blob.id != entry.id) continue;
++            if (static_cast<std::size_t>(blob.end - blob.begin) != entry.stored_size)
++                throw std::runtime_error("incorrectly sized embedded asset: " + key);
++            return decode(blob.begin,entry.stored_size,entry.size,entry.compressed);
++        }
++        throw std::runtime_error("missing embedded asset: " + key);
++#endif
+     }
+ #endif
+     throw std::runtime_error("unknown embedded asset: " + path.generic_string());
