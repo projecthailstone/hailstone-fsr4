@@ -50,11 +50,11 @@ fi
 "$here/tools/fetch_fsr4vk.sh"
 rm -rf "$here/build-windows" "$here/build-linux-x64" "$here/build-linux-arm64" "$out"
 
-# windows-x64, MSVC under Wine (the client's tools/docker/msvc_build.sh), inside a timeout: a Wine program that cannot
+# windows-x64, MSVC under Wine (tools/msvc_build.sh), inside a timeout: a Wine program that cannot
 # start hangs the build rather than failing it.
 docker run --rm --cpus "$jobs" -u "$(id -u):$(id -g)" -e HOME="$HOME/opt/msvc-home" -e MSVC_DIR="$HOME/opt/msvc" \
   -e JOBS="$jobs" -v "${HOME}/opt:${HOME}/opt" -v "${here}:${here}" -v "${client}:${client}:ro" -w "$here" \
-  hailstone-msvc-build:24.04 timeout 1h "$client/tools/docker/msvc_build.sh" . build-windows \
+  hailstone-msvc-build:24.04 timeout 1h "$here/tools/msvc_build.sh" "$client" build-windows \
   -DHAILSTONE_CLIENT_DIR="$client"
 for f in fsr4.dll amd_fidelityfx_loader_vk.dll amd_fidelityfx_upscaler_vk.dll FidelityFX-LICENSE.md; do
   [ -f "$here/build-windows/dist/$f" ] || { echo "the Windows build has no dist/$f" >&2; exit 1; }
