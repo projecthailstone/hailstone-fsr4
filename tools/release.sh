@@ -53,7 +53,7 @@ rm -rf "$here/build-windows" "$here/build-linux-x64" "$here/build-linux-arm64" "
 # windows-x64, MSVC under Wine (tools/msvc_build.sh), inside a timeout: a Wine program that cannot
 # start hangs the build rather than failing it.
 docker run --rm --cpus "$jobs" -u "$(id -u):$(id -g)" -e HOME="$HOME/opt/msvc-home" -e MSVC_DIR="$HOME/opt/msvc" \
-  -e JOBS="$jobs" -v "${HOME}/opt:${HOME}/opt" -v "${here}:${here}" -v "${client}:${client}:ro" -w "$here" \
+  -e JOBS="$jobs" -v "${HOME}/opt:${HOME}/opt" -v "${here}:${here}" --mount "type=bind,src=${client},dst=${client},readonly" -w "$here" \
   hailstone-msvc-build:24.04 timeout 1h "$here/tools/msvc_build.sh" "$client" build-windows \
   -DHAILSTONE_CLIENT_DIR="$client"
 for f in fsr4.dll amd_fidelityfx_loader_vk.dll amd_fidelityfx_upscaler_vk.dll FidelityFX-LICENSE.md; do
@@ -63,7 +63,7 @@ done
 # linux-x64 and linux-arm64 (tools/fetch_fsr4vk.sh's sources, the same for both).
 linux_build() { # <platform> <image> <docker platform>
   docker run --rm --platform "$3" --cpus "$jobs" -u "$(id -u):$(id -g)" -e HOME=/tmp \
-    -v "${here}:${here}" -v "${client}:${client}:ro" -w "$here" "$2" sh -c "
+    -v "${here}:${here}" --mount "type=bind,src=${client},dst=${client},readonly" -w "$here" "$2" sh -c "
     git config --global --add safe.directory '*' &&
     cmake -S . -B build-$1 -G Ninja -DCMAKE_BUILD_TYPE=Release -DHAILSTONE_CLIENT_DIR='$client' &&
     cmake --build build-$1 -j $jobs &&

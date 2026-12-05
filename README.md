@@ -60,8 +60,9 @@ fsr4vk write its own log.
 the client's Ubuntu 24.04 images, arm64 under QEMU), packs and signs the add-on, writes the Linux packages'
 corresponding source as `fsr4vk-source-<version>.tar.gz`, and uploads the release.
 
-`shaders/motion_rg.comp` (the Linux path's motion copy) is compiled into `src/motion_rg_spv.h` by
-`tools/gen_spirv.sh`; run it after changing the shader.
+The Linux path's two compute shaders, `shaders/motion_rg.comp` (the motion copy fsr4vk reads) and
+`shaders/edge_fill.comp` (the last column or row of an odd-sized output, which fsr4vk leaves unwritten), are compiled
+into `src/*_spv.h` by `tools/gen_spirv.sh`; run it after changing one.
 
 ## Licence
 

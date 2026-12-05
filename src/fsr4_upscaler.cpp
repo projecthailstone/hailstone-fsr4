@@ -45,6 +45,7 @@
 #if !defined(_WIN32)
 #include <type_traits>
 
+#include "edge_fill_spv.h"
 #include "motion_rg_spv.h"
 #endif
 
@@ -419,45 +420,25 @@ public:
         VkDescriptorSetLayoutBinding b[2]{};
         b[0] = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
         b[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-        VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.bindingCount = 2;
-        li.pBindings = b;
-        if (create_set_layout_(device_, &li, nullptr, &set_layout_) != VK_SUCCESS) return fail("vkCreateDescriptorSetLayout");
-        VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, 2 * sizeof(uint32_t)};
-        VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pli.setLayoutCount = 1;
-        pli.pSetLayouts = &set_layout_;
-        pli.pushConstantRangeCount = 1;
-        pli.pPushConstantRanges = &range;
-        if (create_layout_(device_, &pli, nullptr, &layout_) != VK_SUCCESS) return fail("vkCreatePipelineLayout");
-        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        mi.codeSize = sizeof(kMotionRgSpv);
-        mi.pCode = kMotionRgSpv;
-        VkShaderModule module = VK_NULL_HANDLE;
-        if (create_module_(device_, &mi, nullptr, &module) != VK_SUCCESS) return fail("vkCreateShaderModule");
-        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        ci.stage.module = module;
-        ci.stage.pName = "main";
-        ci.layout = layout_;
-        const VkResult made = create_pipelines_(device_, VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline_);
-        destroy_module_(device_, module, nullptr);
-        if (made != VK_SUCCESS) return fail("vkCreateComputePipelines");
+        if (!make_pipeline(motion_, b, 2, kMotionRgSpv, sizeof(kMotionRgSpv))) return false;
+        VkDescriptorSetLayoutBinding e{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+        if (!make_pipeline(edge_, &e, 1, kEdgeFillSpv, sizeof(kEdgeFillSpv))) return false;
         VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSlots},
-                                         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kSlots}};
+                                         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 * kSlots}};
         VkDescriptorPoolCreateInfo poi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        poi.maxSets = kSlots;
+        poi.maxSets = 2 * kSlots;
         poi.poolSizeCount = 2;
         poi.pPoolSizes = sizes;
         if (create_pool_(device_, &poi, nullptr, &pool_) != VK_SUCCESS) return fail("vkCreateDescriptorPool");
-        VkDescriptorSetLayout layouts[kSlots];
-        for (auto& l : layouts) l = set_layout_;
-        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        ai.descriptorPool = pool_;
-        ai.descriptorSetCount = kSlots;
-        ai.pSetLayouts = layouts;
-        if (allocate_sets_(device_, &ai, sets_) != VK_SUCCESS) return fail("vkAllocateDescriptorSets");
+        for (Pipeline* p : {&motion_, &edge_}) {
+            VkDescriptorSetLayout layouts[kSlots];
+            for (auto& l : layouts) l = p->set_layout;
+            VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            ai.descriptorPool = pool_;
+            ai.descriptorSetCount = kSlots;
+            ai.pSetLayouts = layouts;
+            if (allocate_sets_(device_, &ai, p->sets) != VK_SUCCESS) return fail("vkAllocateDescriptorSets");
+        }
         return true;
     }
 
@@ -498,7 +479,7 @@ public:
         if (create_view_(device_, &vi, nullptr, &view_) != VK_SUCCESS) return fail("vkCreateImageView");
         width_ = w;
         height_ = h;
-        for (auto& v : written_) v = 0; // every set names the old image: written again at its next use
+        for (auto& v : motion_.written) v = 0; // every set names the old image: written again at its next use
         return true;
     }
 
@@ -509,14 +490,14 @@ public:
         // A slot's set is written only when its frame comes round again, and so is no longer in flight.
         const uint32_t slot = f->frame_slot % kSlots;
         if (f->frames_in_flight > kSlots) return fail("more frames in flight than it has descriptor sets for");
-        if (written_[slot] != m.view) {
+        if (motion_.written[slot] != m.view) {
             VkDescriptorImageInfo src{sampler_, reinterpret_cast<VkImageView>(static_cast<uintptr_t>(m.view)),
                                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             VkDescriptorImageInfo dst{VK_NULL_HANDLE, view_, VK_IMAGE_LAYOUT_GENERAL};
             VkWriteDescriptorSet w[2]{};
             for (int i = 0; i < 2; ++i) {
                 w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                w[i].dstSet = sets_[slot];
+                w[i].dstSet = motion_.sets[slot];
                 w[i].dstBinding = static_cast<uint32_t>(i);
                 w[i].descriptorCount = 1;
             }
@@ -525,7 +506,7 @@ public:
             w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
             w[1].pImageInfo = &dst;
             update_sets_(device_, 2, w, 0, nullptr);
-            written_[slot] = m.view;
+            motion_.written[slot] = m.view;
         }
         auto cmd = static_cast<VkCommandBuffer>(f->command_buffer);
         // After whatever read it last (the previous frame's upscale), its old contents dropped.
@@ -542,10 +523,10 @@ public:
         dep.imageMemoryBarrierCount = 1;
         dep.pImageMemoryBarriers = &to_write;
         barrier_(cmd, &dep);
-        bind_pipeline_(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
-        bind_sets_(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &sets_[slot], 0, nullptr);
+        bind_pipeline_(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, motion_.pipeline);
+        bind_sets_(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, motion_.layout, 0, 1, &motion_.sets[slot], 0, nullptr);
         const uint32_t size[2] = {m.width, m.height};
-        push_(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(size), size);
+        push_(cmd, motion_.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(size), size);
         dispatch_(cmd, (m.width + 7) / 8, (m.height + 7) / 8, 1);
         // Read by fsr4vk's passes (compute, and copies in some of its modes).
         VkImageMemoryBarrier2 to_read = to_write;
@@ -571,24 +552,111 @@ public:
         return true;
     }
 
+    // fsr4vk's 4.1.1 leaves the last column or row of an odd-sized output unwritten (its INTEGRATION-CONTRACT.md,
+    // "Known 4.1.1 limitation"; a 1920x963 view on the AYN Odin 3 showed a black bottom row). The client wants all of
+    // it written: after fsr4vk's passes a compute pass (shaders/edge_fill.comp) gives that edge the pixels beside it.
+    // The output is a storage image but not a transfer source, so it cannot be copied.
+    bool fill_odd_edges(const HailstoneUpscalerFrame* f) {
+        const HailstoneUpscalerImage& o = f->output;
+        const uint32_t w = o.width, h = o.height;
+        if ((w % 2 == 0 && h % 2 == 0) || w < 2 || h < 2) return true;
+        if (!o.view) return fail("no output view");
+        const uint32_t slot = f->frame_slot % kSlots; // record() has checked frames_in_flight
+        if (edge_.written[slot] != o.view) {
+            VkDescriptorImageInfo img{VK_NULL_HANDLE, reinterpret_cast<VkImageView>(static_cast<uintptr_t>(o.view)),
+                                      VK_IMAGE_LAYOUT_GENERAL};
+            VkWriteDescriptorSet wr{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            wr.dstSet = edge_.sets[slot];
+            wr.descriptorCount = 1;
+            wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            wr.pImageInfo = &img;
+            update_sets_(device_, 1, &wr, 0, nullptr);
+            edge_.written[slot] = o.view;
+        }
+        auto cmd = static_cast<VkCommandBuffer>(f->command_buffer);
+        VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT; // fsr4vk's last pass, compute or copy
+        mb.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+        mb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        mb.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dep.memoryBarrierCount = 1;
+        dep.pMemoryBarriers = &mb;
+        barrier_(cmd, &dep);
+        bind_pipeline_(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, edge_.pipeline);
+        bind_sets_(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, edge_.layout, 0, 1, &edge_.sets[slot], 0, nullptr);
+        const uint32_t size[2] = {w, h};
+        push_(cmd, edge_.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(size), size);
+        const uint32_t pixels = (w % 2 ? h - 1 : 0) + (h % 2 ? w : 0);
+        dispatch_(cmd, (pixels + 63) / 64, 1, 1);
+        // The client makes the output visible to its fragment shaders after the call; this makes these writes
+        // available to that barrier as fsr4vk's are.
+        mb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        mb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        mb.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT;
+        barrier_(cmd, &dep);
+        return true;
+    }
+
     // Everything; the device is idle.
     void stop() {
         drop_image();
         if (!device_) return;
         if (pool_) destroy_pool_(device_, pool_, nullptr);
-        if (pipeline_) destroy_pipeline_(device_, pipeline_, nullptr);
-        if (layout_) destroy_layout_(device_, layout_, nullptr);
-        if (set_layout_) destroy_set_layout_(device_, set_layout_, nullptr);
-        if (sampler_) destroy_sampler_(device_, sampler_, nullptr);
         pool_ = VK_NULL_HANDLE;
-        pipeline_ = VK_NULL_HANDLE;
-        layout_ = VK_NULL_HANDLE;
-        set_layout_ = VK_NULL_HANDLE;
+        for (Pipeline* p : {&motion_, &edge_}) {
+            if (p->pipeline) destroy_pipeline_(device_, p->pipeline, nullptr);
+            if (p->layout) destroy_layout_(device_, p->layout, nullptr);
+            if (p->set_layout) destroy_set_layout_(device_, p->set_layout, nullptr);
+            *p = Pipeline{};
+        }
+        if (sampler_) destroy_sampler_(device_, sampler_, nullptr);
         sampler_ = VK_NULL_HANDLE;
     }
 
 private:
     static constexpr uint32_t kSlots = 8;
+
+    // A compute pipeline with one descriptor set per frame slot, each rewritten when the view it names changes.
+    struct Pipeline {
+        VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        VkDescriptorSet sets[kSlots]{};
+        uint64_t written[kSlots]{}; // the view each set was last written with
+    };
+
+    // Its set layout from `bindings`, a push constant of two uints (the size), and the pipeline from `code`.
+    bool make_pipeline(Pipeline& p, const VkDescriptorSetLayoutBinding* bindings, uint32_t count, const uint32_t* code,
+                       size_t bytes) {
+        VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        li.bindingCount = count;
+        li.pBindings = bindings;
+        if (create_set_layout_(device_, &li, nullptr, &p.set_layout) != VK_SUCCESS)
+            return fail("vkCreateDescriptorSetLayout");
+        VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, 2 * sizeof(uint32_t)};
+        VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pli.setLayoutCount = 1;
+        pli.pSetLayouts = &p.set_layout;
+        pli.pushConstantRangeCount = 1;
+        pli.pPushConstantRanges = &range;
+        if (create_layout_(device_, &pli, nullptr, &p.layout) != VK_SUCCESS) return fail("vkCreatePipelineLayout");
+        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        mi.codeSize = bytes;
+        mi.pCode = code;
+        VkShaderModule module = VK_NULL_HANDLE;
+        if (create_module_(device_, &mi, nullptr, &module) != VK_SUCCESS) return fail("vkCreateShaderModule");
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        ci.stage.module = module;
+        ci.stage.pName = "main";
+        ci.layout = p.layout;
+        const VkResult made = create_pipelines_(device_, VK_NULL_HANDLE, 1, &ci, nullptr, &p.pipeline);
+        destroy_module_(device_, module, nullptr);
+        return made == VK_SUCCESS || fail("vkCreateComputePipelines");
+    }
 
     bool fail(const char* what) {
         say(HAILSTONE_UPSCALER_LOG_ERROR, std::string("motion copy for fsr4vk: ") + what);
@@ -607,12 +675,9 @@ private:
     VkDevice device_ = VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties memory_{};
     VkSampler sampler_ = VK_NULL_HANDLE;
-    VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
-    VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    VkPipeline pipeline_ = VK_NULL_HANDLE;
+    Pipeline motion_; // shaders/motion_rg.comp
+    Pipeline edge_;   // shaders/edge_fill.comp
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
-    VkDescriptorSet sets_[kSlots]{};
-    uint64_t written_[kSlots]{}; // the motion view each set was last written with
     VkImage image_ = VK_NULL_HANDLE;
     VkDeviceMemory memory_block_ = VK_NULL_HANDLE;
     VkImageView view_ = VK_NULL_HANDLE;
@@ -827,7 +892,11 @@ int evaluate(void*, const HailstoneUpscalerFrame* f) {
     d.cameraFar = f->far_plane;
     d.cameraFovAngleVertical = f->fov_y;
     d.viewSpaceToMetersFactor = 1.0f; // the SDK's default, as the client's own FSR 3.1 gives
-    return ok(g_dispatch(&g_context, &d.header), "ffxDispatch (upscale)") ? 1 : 0;
+    if (!ok(g_dispatch(&g_context, &d.header), "ffxDispatch (upscale)")) return 0;
+#if !defined(_WIN32)
+    if (!g_motion.fill_odd_edges(f)) return 0;
+#endif
+    return 1;
 }
 
 void destroy(void*) {

@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: MIT
+// fsr4vk's 4.1.1 leaves the last column or row of an odd-sized output unwritten (src/fsr4_upscaler.cpp,
+// MotionRg::fill_odd_edges): each such pixel takes the one beside it. One invocation per pixel of the last column
+// (rows 0 .. h-2) and then of the last row; the row reads only pixels fsr4vk wrote, so no invocation reads another's.
+// tools/gen_spirv.sh makes src/edge_fill_spv.h from this.
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, rgba16f) uniform image2D picture;
+layout(push_constant) uniform Size { uvec2 size; } pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint w = pc.size.x, h = pc.size.y;
+    bool odd_w = (w & 1u) != 0u, odd_h = (h & 1u) != 0u;
+    uint column = odd_w ? h - 1u : 0u;
+    if (i < column) {
+        imageStore(picture, ivec2(w - 1u, i), imageLoad(picture, ivec2(w - 2u, i)));
+    } else if (odd_h && i - column < w) {
+        uint x = i - column;
+        uint from = (odd_w && x == w - 1u) ? w - 2u : x;
+        imageStore(picture, ivec2(x, h - 1u), imageLoad(picture, ivec2(from, h - 2u)));
+    }
+}
