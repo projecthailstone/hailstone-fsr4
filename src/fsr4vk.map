@@ -1,0 +1,5 @@
+/* libfsr4vk.so exports the FFX API and nothing else (CMakeLists.txt). */
+{
+  global: ffxCreateContext; ffxDestroyContext; ffxConfigure; ffxQuery; ffxDispatch;
+  local: *;
+};
