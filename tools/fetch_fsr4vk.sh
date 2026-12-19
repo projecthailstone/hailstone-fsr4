@@ -13,7 +13,8 @@ VELA_COMMIT=c025843dcd441c9c4f6bf1ace669cb3b4583108e # Vela 0.16.3, the provider
 here=$(cd "$(dirname "$0")/.." && pwd)
 vela=$here/third_party/vela
 out=$here/third_party/fsr4vk
-stamp="$VELA_COMMIT $(cat "$here"/patches/*.patch "$here/tools/embed_elf.py" "$0" | sha256sum | cut -c1-16)"
+# The generated assembly embeds absolute payload paths. Regenerate after a move.
+stamp="$out $VELA_COMMIT $(cat "$here"/patches/*.patch "$here/tools/embed_elf.py" "$0" | sha256sum | cut -c1-16)"
 [ -f "$out/.stamp" ] && [ "$(cat "$out/.stamp")" = "$stamp" ] && exit 0
 for tool in git python3 zstd; do
   command -v "$tool" >/dev/null || { echo "fetch_fsr4vk.sh needs $tool" >&2; exit 1; }
