@@ -3,7 +3,7 @@
 #   Linux (x64, arm64): Vela's FSR 4 provider (fsr4vk with Vela's changes, GPL-3.0; tools/fetch_fsr4vk.sh), built
 #   here as libfsr4vk.so: FSR 4.1.1 INT8 on any GPU with the Vulkan features it needs.
 cmake_minimum_required(VERSION 3.24)
-project(hailstone-fsr4 VERSION 1.1.0 LANGUAGES CXX)
+project(hailstone-fsr4 VERSION 1.1.1 LANGUAGES CXX)
 
 set(HAILSTONE_CLIENT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../hailstone-client" CACHE PATH
     "a Hailstone client checkout: sdk/hailstone_upscaler.h is taken from it")
